@@ -169,6 +169,55 @@ class HeatingPlannerControllerTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test void enteringAwaySupersedesOldPlansAndAdviceButPreservesRecordedHeat() throws Exception {
+        var settings = settingsRepository.saveAndFlush(HeatingPlannerSettingsEntity.builder()
+                .account(owner).site(site).enabled(false).stoveLoaded(true).build());
+        var room = rooms.saveAndFlush(HeatingPlannerRoomEntity.builder().account(owner).site(site)
+                .settings(settings).name("Kitchen").build());
+        Instant now = Instant.now();
+        var plan = plans.saveAndFlush(HeatingPlannerPlanEntity.builder().account(owner).site(site).settings(settings)
+                .horizonStart(now.minusSeconds(60)).horizonEnd(now.plusSeconds(9000)).triggerReason("Before Away").build());
+        var pending = wood.saveAndFlush(recommendation(settings, room, plan, now.plusSeconds(300),
+                HeatingPlannerWoodRecommendationStatus.PENDING));
+        var sent = wood.saveAndFlush(recommendation(settings, room, plan, now.plusSeconds(600),
+                HeatingPlannerWoodRecommendationStatus.SENT));
+        var lit = wood.saveAndFlush(recommendation(settings, room, plan, now.minusSeconds(300),
+                HeatingPlannerWoodRecommendationStatus.LIT));
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/heating-planner/operation-state")
+                .header("Authorization", token).param("siteId", site.getId().toString())
+                .contentType("application/json").content("{\"operationState\":\"AWAY\"}"))
+                .andExpect(status().isOk());
+
+        assertThat(plan.getStatus()).isEqualTo(HeatingPlannerPlanStatus.SUPERSEDED);
+        assertThat(pending.getStatus()).isEqualTo(HeatingPlannerWoodRecommendationStatus.SUPERSEDED);
+        assertThat(sent.getStatus()).isEqualTo(HeatingPlannerWoodRecommendationStatus.SUPERSEDED);
+        assertThat(lit.getStatus()).isEqualTo(HeatingPlannerWoodRecommendationStatus.LIT);
+        assertThat(settings.isStoveLoaded()).isTrue();
+    }
+
+    @Test void operationStateIsScopedToTheSelectedSiteAndPreservesOptIns() throws Exception {
+        var settings = settingsRepository.saveAndFlush(HeatingPlannerSettingsEntity.builder()
+                .account(owner).site(site).enabled(false).stoveLoaded(true).build());
+        String path = "/api/heating-planner/operation-state";
+        mvc.perform(get(path).param("siteId", site.getId().toString())).andExpect(status().isUnauthorized());
+        for (String state : new String[]{"AWAY", "AWAY", "NORMAL"}) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(path)
+                    .header("Authorization", token).param("siteId", site.getId().toString())
+                    .contentType("application/json").content("{\"operationState\":\"" + state + "\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.operationState").value(state))
+                    .andExpect(jsonPath("$.configured").value(true)).andExpect(jsonPath("$.enabled").value(false));
+            mvc.perform(get(path).header("Authorization", token).param("siteId", site.getId().toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.operationState").value(state));
+            assertThat(settings.isStoveLoaded()).isTrue();
+            assertThat(settings.isActiveControlEnabled()).isFalse();
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(path)
+                .header("Authorization", token).param("siteId", site.getId().toString())
+                .contentType("application/json").content("{\"operationState\":\"POWER_SAVE\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test void stoveReadinessReadIsAuthenticatedAndDoesNotCreateSettings() throws Exception {
         long before = settingsRepository.count();
         mvc.perform(get("/api/heating-planner/stove-readiness").param("siteId", site.getId().toString()))

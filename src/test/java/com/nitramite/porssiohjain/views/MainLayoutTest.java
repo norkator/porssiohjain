@@ -283,7 +283,7 @@ class MainLayoutTest {
     @Test
     void plannerDoesNotShowBackToASeparateSiteSelectionPage() {
         var planner = new HeatingPlannerView(mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(),
-                mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock());
+                mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock());
         navigate("heating-planner/8", planner);
         Button back = windows().getFirst().getChildren().flatMap(Component::getChildren)
                 .filter(c -> c instanceof Button button && button.getText().contains("desktop.back"))

@@ -59,6 +59,11 @@ export default function SitesView() {
   const [editingSiteId, setEditingSiteId] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [type, setType] = useState<SiteType>("HOME");
+  const stateLabel: Record<SiteOperationState, string> = {
+    NORMAL: t("stateNormal"),
+    POWER_SAVE: t("statePowerSave"),
+    AWAY: t("stateAway"),
+  };
   const [operationState, setOperationState] = useState<SiteOperationState>("NORMAL");
   const [weatherPlace, setWeatherPlace] = useState("");
   const [weatherPlaceError, setWeatherPlaceError] = useState<string | null>(null);
@@ -243,7 +248,7 @@ export default function SitesView() {
               <h3 className="font-headline text-2xl font-bold">{site.name}</h3>
               <p className="mb-6 mt-1 font-mono text-xs text-outline">{common("id", { id: site.id })}</p>
               <div className="mb-6 grid grid-cols-2 gap-3 text-sm">
-                <div className="rounded-lg bg-surface-container-low p-3"><span className="metric-label">{t("operationState")}</span><p className="font-semibold">{t(site.operationState === "POWER_SAVE" ? "statePowerSave" : "stateNormal")}</p></div>
+                <div className="rounded-lg bg-surface-container-low p-3"><span className="metric-label">{t("operationState")}</span><p className="font-semibold">{stateLabel[site.operationState]}</p></div>
                 <div className="rounded-lg bg-surface-container-low p-3"><span className="metric-label">{common("timezone")}</span><p className="font-semibold">{site.timezone ?? "-"}</p></div>
                 <div className="rounded-lg bg-surface-container-low p-3"><span className="metric-label">{t("weatherPlace")}</span><p className="font-semibold">{site.weatherPlace ?? "-"}</p></div>
               </div>
@@ -322,7 +327,7 @@ export default function SitesView() {
           <div>
             <label className="mb-2 block text-sm font-semibold text-on-surface" htmlFor="site-operation-state">{t("operationState")}</label>
             <select className="w-full rounded-lg bg-surface-container-highest px-4 py-3 text-on-surface outline-none focus:ring-2 focus:ring-primary" id="site-operation-state" onChange={(event) => setOperationState(event.target.value as SiteOperationState)} value={operationState}>
-              {SITE_OPERATION_STATES.map((state) => <option key={state} value={state}>{t(state === "POWER_SAVE" ? "statePowerSave" : "stateNormal")}</option>)}
+              {SITE_OPERATION_STATES.map((state) => <option key={state} value={state}>{stateLabel[state]}</option>)}
             </select>
           </div>
           <div>

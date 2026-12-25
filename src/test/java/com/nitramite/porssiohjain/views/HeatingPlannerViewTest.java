@@ -116,7 +116,7 @@ class HeatingPlannerViewTest {
         var view = new HeatingPlannerView(auth, mock(I18nService.class, invocation -> invocation.getArgument(0)),
                 simulation, sites, mock(SiteWeatherRepository.class), devices, prices,
                 mock(ElectricityContractRepository.class), configuration, measurements, models, activeControl, plans,
-                combinedPrices, mock(PushNotificationService.class), measurementHistory);
+                combinedPrices, mock(PushNotificationService.class), measurementHistory, mock(com.nitramite.porssiohjain.services.SiteService.class));
         var navigation = mock(BeforeEnterEvent.class);
         when(navigation.getRouteParameters()).thenReturn(new RouteParameters("siteId", "8"));
         verifyNoInteractions(configuration, devices, simulation, models, plans, measurementHistory);

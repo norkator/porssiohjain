@@ -23,17 +23,22 @@ class HeatingComfortSchedulesDialogTest {
     private final HeatingPlannerConfigurationService service = mock();
     private final Runnable onSaved = mock();
     private HeatingComfortSchedulesDialog manager;
+    private UI ui;
 
     @BeforeEach
     void setUp() {
-        UI.setCurrent(new UI());
+        ui = new UI();
+        UI.setCurrent(ui);
         when(service.comfortSchedules(7L, 8L)).thenReturn(List.of());
         var i18n = mock(I18nService.class, invocation -> invocation.getArgument(0));
         manager = new HeatingComfortSchedulesDialog(service, i18n, 7L, 8L, onSaved, id -> false);
     }
 
     @AfterEach
-    void tearDown() { UI.setCurrent(null); }
+    void tearDown() {
+        UI.setCurrent(null);
+        ui = null;
+    }
 
     @Test
     void createsNamedScheduleWithDefaultAndMorningWindowAndClearsOnlySavedDraft() {

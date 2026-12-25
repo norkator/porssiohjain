@@ -29,6 +29,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verify;
+import com.nitramite.porssiohjain.services.heating.HeatingPlannerAutomationService;
+import com.nitramite.porssiohjain.entity.repository.HeatingPlannerSettingsRepository;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -54,6 +56,8 @@ class SiteServiceTest {
 
     @Mock
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
+    @Mock private HeatingPlannerAutomationService heatingPlanner;
+    @Mock private HeatingPlannerSettingsRepository settingsRepository;
 
     @Test
     void createSiteRejectsUnsupportedWeatherPlace() {
@@ -63,7 +67,7 @@ class SiteServiceTest {
                 fmiWeatherService,
                 siteWeatherService,
                 new FinnishWeatherPlaceService(),
-                demoAccountGuard, accountLimitService, transactionManager
+                demoAccountGuard, accountLimitService, transactionManager, heatingPlanner, settingsRepository
         );
         when(accountRepository.findWithLockById(1L)).thenReturn(Optional.of(AccountEntity.builder().id(1L).build()));
 
@@ -86,7 +90,7 @@ class SiteServiceTest {
                 fmiWeatherService,
                 siteWeatherService,
                 new FinnishWeatherPlaceService(),
-                demoAccountGuard, accountLimitService, transactionManager
+                demoAccountGuard, accountLimitService, transactionManager, heatingPlanner, settingsRepository
         );
         AccountEntity account = AccountEntity.builder().id(1L).build();
         when(accountRepository.findWithLockById(1L)).thenReturn(Optional.of(account));
@@ -101,10 +105,29 @@ class SiteServiceTest {
     }
 
     @Test
+    void switchingAwayAndBackReplansOncePerTransition() {
+        SiteService service = new SiteService(siteRepository, accountRepository, fmiWeatherService, siteWeatherService,
+                new FinnishWeatherPlaceService(), demoAccountGuard, accountLimitService, transactionManager,
+                heatingPlanner, settingsRepository);
+        var site = SiteEntity.builder().id(2L).account(AccountEntity.builder().id(1L).build())
+                .name("Home").type(SiteType.HOME).build();
+        when(siteRepository.findByIdAndAccountId(2L, 1L)).thenReturn(Optional.of(site));
+        when(heatingPlanner.invalidateForStateChange(org.mockito.ArgumentMatchers.eq(1L),
+                org.mockito.ArgumentMatchers.eq(2L), org.mockito.ArgumentMatchers.any())).thenReturn(3L);
+
+        service.setOperationState(1L, 2L, SiteOperationState.AWAY);
+        service.setOperationState(1L, 2L, SiteOperationState.AWAY);
+        service.setOperationState(1L, 2L, SiteOperationState.NORMAL);
+
+        verify(heatingPlanner, org.mockito.Mockito.times(2)).replan(org.mockito.ArgumentMatchers.eq(3L),
+                org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void updateSitePersistsPowerSaveAndPreservesItWhenLegacyRequestOmitsState() {
         SiteService service = new SiteService(
                 siteRepository, accountRepository, fmiWeatherService, siteWeatherService,
-                new FinnishWeatherPlaceService(), demoAccountGuard, accountLimitService, transactionManager
+                new FinnishWeatherPlaceService(), demoAccountGuard, accountLimitService, transactionManager, heatingPlanner, settingsRepository
         );
         AccountEntity account = AccountEntity.builder().id(1L).build();
         SiteEntity site = SiteEntity.builder().id(2L).account(account).name("Home")

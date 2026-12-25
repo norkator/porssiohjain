@@ -83,7 +83,7 @@ class HeatingPlannerSiteNavigationTest {
         view = spy(new HeatingPlannerView(auth, new I18nService(messages), new HeatingPlanSimulationService(),
                 sites, mock(SiteWeatherRepository.class), devices, mock(NordpoolRepository.class),
                 mock(ElectricityContractRepository.class), configuration, measurements, models, active, plans,
-                mock(ControlPriceService.class), mock(PushNotificationService.class), readings));
+                mock(ControlPriceService.class), mock(PushNotificationService.class), readings, mock()));
         doReturn(Optional.of(navigationUi)).when(view).getUI();
     }
 

@@ -108,6 +108,11 @@ public class HeatingPlanSimulationService {
      * A null calculation time keeps the complete horizon for standalone simulations.
      */
     public SimulationResult simulate(SimulationRequest request, Instant calculationTime) {
+        return simulate(request, calculationTime, null);
+    }
+
+    public SimulationResult simulate(SimulationRequest request, Instant calculationTime,
+                                     WoodStoveRecommendation recordedBurn) {
         validate(request);
         List<MarketPoint> market = request.market().stream()
                 .filter(point -> calculationTime == null
@@ -129,13 +134,19 @@ public class HeatingPlanSimulationService {
         List<SimulationPoint> points = new ArrayList<>();
         BigDecimal energyKwh = ZERO;
         BigDecimal energyCost = ZERO;
-        boolean powerSave = request.siteOperationState() == SiteOperationState.POWER_SAVE;
-        WoodStoveRecommendation woodRecommendation = plannerActive ? planWoodStove(request, market) : null;
+        boolean away = request.siteOperationState() == SiteOperationState.AWAY;
+        boolean powerSave = away || request.siteOperationState() == SiteOperationState.POWER_SAVE;
+        WoodStoveRecommendation woodRecommendation = plannerActive && !away ? planWoodStove(request, market) : null;
+        WoodStoveRecommendation woodHeat = away ? recordedBurn : woodRecommendation;
         Set<Instant> preheatTimes = plannerActive && !powerSave ? planPreheatTimes(request, market) : Set.of();
 
         for (MarketPoint point : market) {
-            OperatingDecision decision = decide(point, roomTemperature, request.settings().atTime(point.time()), woodRecommendation,
-                    plannerActive, preheatTimes, request.roomMeasurementFresh(), powerSave);
+            Settings settings = request.settings();
+            BigDecimal target = away ? settings.minimumRoomTemperature() : settings.comfortSchedule() == null
+                    ? null : settings.comfortSchedule().targetAt(point.time(), settings.zone());
+            Settings periodSettings = target == null ? settings : settings.withTarget(target);
+            OperatingDecision decision = decide(point, roomTemperature, periodSettings, woodHeat,
+                    plannerActive, preheatTimes, request.roomMeasurementFresh(), request.siteOperationState());
             boolean heating = floorTemperature.compareTo(decision.floorSetpoint()) < 0;
             BigDecimal floorToRoom = request.model().floorToRoomRate()
                     .multiply(floorTemperature.subtract(roomTemperature));
@@ -144,7 +155,7 @@ public class HeatingPlanSimulationService {
                     .multiply(roomTemperature.subtract(point.outdoorTemperature()).max(ZERO));
             BigDecimal windLoss = request.model().windLossRate()
                     .multiply(point.windSpeedMs().max(ZERO));
-            BigDecimal woodHeatRate = woodHeatRateAt(point.time(), woodRecommendation);
+            BigDecimal woodHeatRate = woodHeatRateAt(point.time(), woodHeat);
 
             floorTemperature = floorTemperature
                     .add(heaterGain.subtract(floorToRoom).multiply(stepHours))
@@ -163,10 +174,9 @@ public class HeatingPlanSimulationService {
                     floorTemperature.setScale(2, RoundingMode.HALF_UP),
                     roomTemperature.setScale(2, RoundingMode.HALF_UP),
                     decision.floorSetpoint(), woodHeatRate.setScale(3, RoundingMode.HALF_UP),
-                    heating, decision.mode(), decision.reason() + (request.settings().comfortSchedule() == null ? ""
-                            : "; scheduled comfort target " + request.settings().comfortSchedule().targetAt(point.time(), request.settings().zone()) + " °C"),
-                    request.settings().comfortSchedule() == null ? null
-                            : request.settings().comfortSchedule().targetAt(point.time(), request.settings().zone())
+                    heating, decision.mode(), decision.reason() + (target == null ? ""
+                            : (away ? "; Away target " : "; scheduled comfort target ") + target + " °C"),
+                    target
             ));
         }
 
@@ -177,7 +187,8 @@ public class HeatingPlanSimulationService {
                 woodRecommendation,
                 plannerActive,
                 plannerActive ? "Forecast is below the configured planner activation temperature"
-                        : "Heating optimization is inactive because the forecast stays above the configured activation temperature"
+                        : "Heating optimization is inactive because the forecast stays above the configured activation temperature",
+                request.siteOperationState()
         );
     }
 
@@ -295,7 +306,7 @@ public class HeatingPlanSimulationService {
 
     private OperatingDecision decide(MarketPoint current, BigDecimal roomTemperature, Settings settings,
                                      WoodStoveRecommendation woodRecommendation, boolean plannerActive,
-                                     Set<Instant> preheatTimes, boolean roomMeasurementFresh, boolean powerSave) {
+                                     Set<Instant> preheatTimes, boolean roomMeasurementFresh, SiteOperationState state) {
         if (!plannerActive) {
             return new OperatingDecision(settings.normalFloorTemperature(), OperatingMode.INACTIVE,
                     "Forecast stays above the configured Heating Planner activation temperature");
@@ -319,7 +330,11 @@ public class HeatingPlanSimulationService {
             return new OperatingDecision(settings.dischargeFloorSetpoint(), OperatingMode.DISCHARGE,
                     "The wood stove is predicted to release heat; suppress electric floor heating");
         }
-        if (powerSave) {
+        if (state == SiteOperationState.AWAY) {
+            return new OperatingDecision(settings.dischargeFloorSetpoint(), OperatingMode.DISCHARGE,
+                    "Away from home; use stored heat and avoid preheating");
+        }
+        if (state == SiteOperationState.POWER_SAVE) {
             return new OperatingDecision(settings.dischargeFloorSetpoint(), OperatingMode.DISCHARGE,
                     "Site is in power saving mode; use stored heat and avoid price-driven preheating");
         }
@@ -449,8 +464,10 @@ public class HeatingPlanSimulationService {
         }
 
         Settings atTime(Instant time) {
-            if (comfortSchedule == null) return this;
-            BigDecimal target = comfortSchedule.targetAt(time, zone);
+            return comfortSchedule == null ? this : withTarget(comfortSchedule.targetAt(time, zone));
+        }
+
+        Settings withTarget(BigDecimal target) {
             BigDecimal maximum = target.add(new BigDecimal("2.50"));
             return new Settings(step, cheapPriceThreshold, expensivePriceThreshold,
                     target.add(new BigDecimal("2.00")).min(maximumPreheatFloorTemperature),
@@ -532,8 +549,15 @@ public class HeatingPlanSimulationService {
             BigDecimal estimatedCostEur,
             WoodStoveRecommendation woodStoveRecommendation,
             boolean plannerActive,
-            String plannerStatusReason
+            String plannerStatusReason,
+            SiteOperationState siteOperationState
     ) {
+        public SimulationResult(List<SimulationPoint> points, BigDecimal energyKwh, BigDecimal estimatedCostEur,
+                                WoodStoveRecommendation woodStoveRecommendation, boolean plannerActive,
+                                String plannerStatusReason) {
+            this(points, energyKwh, estimatedCostEur, woodStoveRecommendation, plannerActive, plannerStatusReason,
+                    SiteOperationState.NORMAL);
+        }
     }
 
     public record WoodStoveRecommendation(

@@ -3,6 +3,7 @@ package com.nitramite.porssiohjain.services.heating;
 import com.nitramite.porssiohjain.entity.AccountEntity;
 import com.nitramite.porssiohjain.entity.HeatingPlannerWoodRecommendationEntity;
 import com.nitramite.porssiohjain.entity.enums.HeatingPlannerPlanStatus;
+import com.nitramite.porssiohjain.entity.enums.SiteOperationState;
 import com.nitramite.porssiohjain.entity.enums.HeatingPlannerWoodRecommendationStatus;
 import com.nitramite.porssiohjain.entity.repository.HeatingPlannerWoodRecommendationRepository;
 import com.nitramite.porssiohjain.services.AccountLimitService;
@@ -47,7 +48,7 @@ public class HeatingPlannerWoodNotificationService {
 
     private void sendIfDue(HeatingPlannerWoodRecommendationEntity recommendation, Instant now) {
         var settings = recommendation.getSettings();
-        if (!settings.isEnabled() || !settings.isStoveLoaded()
+        if (!settings.isEnabled() || settings.getSite().getOperationState() == SiteOperationState.AWAY || !settings.isStoveLoaded()
                 || recommendation.getPlan().getStatus() == HeatingPlannerPlanStatus.SUPERSEDED) {
             recommendation.setStatus(HeatingPlannerWoodRecommendationStatus.SUPERSEDED);
             recommendationRepository.save(recommendation);

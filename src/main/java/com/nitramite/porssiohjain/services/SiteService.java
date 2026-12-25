@@ -18,6 +18,10 @@ import com.nitramite.porssiohjain.entity.enums.SiteOperationState;
 import com.nitramite.porssiohjain.entity.repository.AccountRepository;
 import com.nitramite.porssiohjain.entity.repository.SiteRepository;
 import com.nitramite.porssiohjain.services.fmi.FmiWeatherService;
+import com.nitramite.porssiohjain.services.heating.HeatingPlannerAutomationService;
+import com.nitramite.porssiohjain.entity.repository.HeatingPlannerSettingsRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import com.nitramite.porssiohjain.services.models.SiteResponse;
 import com.nitramite.porssiohjain.services.models.SiteWeatherForecastResponse;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +45,8 @@ public class SiteService {
     private final DemoAccountGuard demoAccountGuard;
     private final AccountLimitService accountLimitService;
     private final PlatformTransactionManager transactionManager;
+    private final HeatingPlannerAutomationService heatingPlanner;
+    private final HeatingPlannerSettingsRepository settingsRepository;
 
     public SiteEntity createSite(
             Long accountId, String name, SiteType type, Boolean enabled, String weatherPlace, String timezone,
@@ -83,6 +89,7 @@ public class SiteService {
 
     private SiteEntity updateSite(SiteEntity site, String name, SiteType type, Boolean enabled, String weatherPlace,
                                   String timezone, SiteOperationState operationState) {
+        SiteOperationState previous = site.getOperationState();
         site.setName(name);
         site.setType(type);
         if (operationState != null) {
@@ -91,9 +98,51 @@ public class SiteService {
         site.setEnabled(enabled);
         site.setWeatherPlace(normalizeWeatherPlace(weatherPlace));
         site.setTimezone(normalizeTimezone(timezone));
-        site = siteRepository.save(site);
+        saveSite(site, previous);
         siteWeatherService.fetchForecastForSite(site);
         return site;
+    }
+
+    public record PlannerState(Long siteId, SiteOperationState operationState, boolean configured,
+                               boolean enabled, boolean activeControlEnabled, boolean activationDeferred) { }
+
+    public PlannerState plannerState(Long accountId, Long siteId) {
+        if (accountId == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (siteId == null || siteId <= 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid site");
+        var site = siteRepository.findByIdAndAccountId(siteId, accountId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Site unavailable"));
+        var settings = settingsRepository.findByAccountIdAndSiteId(accountId, siteId).orElse(null);
+        return new PlannerState(siteId, site.getOperationState(), settings != null,
+                settings != null && settings.isEnabled(), settings != null && settings.isActiveControlEnabled(),
+                settings != null && settings.getLastAutomationError() != null);
+    }
+
+    public PlannerState setOperationState(Long accountId, Long siteId, SiteOperationState state) {
+        if (state != SiteOperationState.NORMAL && state != SiteOperationState.AWAY) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose NORMAL or AWAY");
+        }
+        demoAccountGuard.assertWritable(accountId);
+        SiteEntity site = siteRepository.findByIdAndAccountId(siteId, accountId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Site unavailable"));
+        SiteOperationState previous = site.getOperationState();
+        site.setOperationState(state);
+        saveSite(site, previous);
+        return plannerState(accountId, siteId);
+    }
+
+    private void saveSite(SiteEntity site, SiteOperationState previous) {
+        SiteOperationState state = site.getOperationState();
+        if (state == previous || (state != SiteOperationState.AWAY && previous != SiteOperationState.AWAY)) {
+            siteRepository.save(site);
+            return;
+        }
+        Instant now = Instant.now();
+        Long settingsId = new TransactionTemplate(transactionManager).execute(status -> {
+            Long id = heatingPlanner.invalidateForStateChange(site.getAccount().getId(), site.getId(), now);
+            siteRepository.save(site);
+            return id;
+        });
+        if (settingsId != null) heatingPlanner.replan(settingsId, now);
     }
 
     public List<SiteResponse> getAllSites(Long accountId) {

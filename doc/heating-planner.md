@@ -96,6 +96,14 @@ Both comparisons are strict `below` comparisons. The view must show the configur
 
 The site's operation state also affects price decisions. `NORMAL` uses the configured price thresholds. In `POWER_SAVE`, Heating Planner treats every period as expensive for floor-heating discharge and eligible wood-stove planning, and skips price-driven floor preheating. It keeps actual market prices in charts, persisted points, and cost estimates. The planner weather gate, wood weather gate, sensor freshness, comfort recovery, and thermostat limits still apply. The Vaadin view shows the selected site's operation state above the weather gate.
 
+## Away from home
+
+The site selector in Heating Planner, Sites and the Android Heating Planner widget can switch a site to `AWAY`. Each room uses its own comfort minimum as the target throughout the plan. The usual target and daily schedule resume on return to `NORMAL`. Away uses the expensive-period floor strategy at every price. Discharge uses the minimum minus 2 °C and recovery below the minimum uses the minimum plus 2 °C, both capped at the preheat maximum. Actual prices still determine the cost estimate.
+
+Away suppresses new wood advice and price-driven preheating. A recorded `LIT` release contributes its remaining predicted heat. Stove readiness alone does not record a burn. Heat pumps are observed only in Away. The existing weather gate, sensor freshness, thermostat limits, fallback and active-control opt-in still apply.
+
+Entering or leaving Away supersedes the site's current plans and outstanding wood advice and expires planner floor commands. Enabled planners recalculate immediately using saved settings. If planning fails, the state stays saved, the error is recorded and the next automatic run retries. The switch does not enable active control.
+
 ## Daily comfort schedules
 
 Heating Planner is still in development. Keep the new comfort schedule text in English, including when the UI language is Finnish; use the base message bundle until the feature is ready for translation.

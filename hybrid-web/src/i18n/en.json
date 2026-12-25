@@ -219,6 +219,7 @@
     "limitUpgrade": "Upgrade your tier in Settings to add more sites",
     "operationState": "Operation state",
     "stateNormal": "Normal operation",
+    "stateAway": "Away from home",
     "statePowerSave": "Power saving",
     "description": "Manage physical sites, timezone settings, and weather places used by other automation views.",
     "siteName": "Site name",

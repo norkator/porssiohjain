@@ -13,5 +13,6 @@ package com.nitramite.porssiohjain.entity.enums;
 
 public enum SiteOperationState {
     NORMAL,
-    POWER_SAVE
+    POWER_SAVE,
+    AWAY
 }

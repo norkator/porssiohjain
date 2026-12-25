@@ -181,7 +181,7 @@ public class HeatingPlannerActiveControlService {
                 }));
     }
 
-    private void suspendActivePlans(HeatingPlannerSettingsEntity settings, Instant now) {
+    void suspendActivePlans(HeatingPlannerSettingsEntity settings, Instant now) {
         for (HeatingPlannerPlanEntity active : planRepository
                 .findBySettingsIdAndStatusOrderByCreatedAtDesc(settings.getId(), HeatingPlannerPlanStatus.ACTIVE)) {
             supersede(active, now);

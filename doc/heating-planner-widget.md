@@ -22,6 +22,22 @@ change this monitoring widget or its read-only summary contract. See
 [Stove readiness quick controls](heating-planner.md#stove-readiness-quick-controls)
 for the API, notification action, capability migration and rollout order.
 
+## Away and Normal widget
+
+The Android **Heating Planner: Away from home** widget uses its own authenticated site-scoped endpoint.
+
+```http
+GET /api/heating-planner/operation-state?siteId=42
+PUT /api/heating-planner/operation-state?siteId=42
+Content-Type: application/json
+
+{"operationState":"AWAY"}
+```
+
+The PUT accepts `AWAY` or `NORMAL`. Both calls return `siteId`, `operationState`, `configured`, `enabled`, `activeControlEnabled` and `activationDeferred`. GET can also return `POWER_SAVE`, which leaves both widget choices unchecked. The widget shows the confirmed site mode and indicates disabled, planning-only or deferred control. The active-control flag represents opt-in. Actual thermostat commands and read-back remain available through the summary.
+
+The endpoint requires a positive owned site ID and raw-token authentication. Demo accounts cannot write. The widget disables the choices for an unconfigured site. Mode changes use the same replan path as Sites and Vaadin. See [Away from home](heating-planner.md#away-from-home).
+
 ## Response
 
 All timestamps are UTC ISO-8601 instants. `timezone` is the planner's IANA timezone, falling back to the site's timezone when unconfigured. Local dates and event labels use this returned timezone, not the phone's timezone. Units: temperatures/setpoints are degrees Celsius; wood amount follows the configured load amount (current planner uses kilograms).
@@ -30,7 +46,7 @@ All timestamps are UTC ISO-8601 instants. `timezone` is the planner's IANA timez
 | --- | --- |
 | `schemaVersion`, `serverTime` | Version 1; server snapshot time, distinct from client fetch time |
 | `site` | `{id, name}` |
-| `timezone`, `operationState` | Planner timezone; site `NORMAL` or `POWER_SAVE` |
+| `timezone`, `operationState` | Planner timezone; site `NORMAL`, `POWER_SAVE` or `AWAY` |
 | `configured`, `enabled` | Persisted settings exist; master planner switch |
 | `floorControlOptedIn`, `heatPumpControlOptedIn` | Independent opt-in flags; neither proves physical heating |
 | `status` | `{code, reasonCodes}`; codes below |

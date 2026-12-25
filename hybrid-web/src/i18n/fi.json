@@ -219,6 +219,7 @@
     "limitUpgrade": "Päivitä tilaustasosi Asetuksissa lisätäksesi kohteita",
     "operationState": "Toimintatila",
     "stateNormal": "Normaali toiminta",
+    "stateAway": "Poissa kotoa",
     "statePowerSave": "Energiansäästö",
     "description": "Hallitse fyysisiä kohteita, aikavyöhykkeitä ja säähakupaikkoja, joita muut automaationäkymät käyttävät.",
     "siteName": "Kohteen nimi",

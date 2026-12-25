@@ -300,6 +300,22 @@ class HeatingPlannerActiveControlServiceTest {
     }
 
     @Test
+    void switchingModesExpiresThePreviousCommandWithoutDisablingControl() {
+        settings.setActiveControlEnabled(true);
+        plan.setStatus(HeatingPlannerPlanStatus.ACTIVE);
+        gatewayLink.setDesiredSource("HEATING_PLANNER");
+        gatewayLink.setDesiredExpiresAt(now.plusSeconds(1800));
+        when(planRepository.findBySettingsIdAndStatusOrderByCreatedAtDesc(1L, HeatingPlannerPlanStatus.ACTIVE))
+                .thenReturn(List.of(plan));
+
+        service.suspendActivePlans(settings, now);
+
+        assertThat(settings.isActiveControlEnabled()).isTrue();
+        assertThat(plan.getStatus()).isEqualTo(HeatingPlannerPlanStatus.SUPERSEDED);
+        assertThat(gatewayLink.getDesiredExpiresAt()).isEqualTo(now);
+    }
+
+    @Test
     void disableExpiresPlannerDesiredStateAndSupersedesActivePlan() {
         settings.setActiveControlEnabled(true);
         plan.setStatus(HeatingPlannerPlanStatus.ACTIVE);

@@ -17,6 +17,7 @@ import com.nitramite.porssiohjain.entity.HeatingPlannerWoodRecommendationEntity;
 import com.nitramite.porssiohjain.entity.enums.HeatingPlannerPlanPointStatus;
 import com.nitramite.porssiohjain.entity.enums.HeatingPlannerHeatSourceType;
 import com.nitramite.porssiohjain.entity.enums.HeatingPlannerPlanStatus;
+import com.nitramite.porssiohjain.entity.enums.SiteOperationState;
 import com.nitramite.porssiohjain.entity.enums.HeatingPlannerWoodRecommendationStatus;
 import com.nitramite.porssiohjain.entity.repository.HeatingPlannerPlanPointRepository;
 import com.nitramite.porssiohjain.entity.repository.HeatingPlannerPlanRepository;
@@ -65,28 +66,32 @@ public class HeatingPlannerPlanService {
         return history;
     }
 
-    @Transactional
-    public boolean persistSimulatedPlan(Long accountId, Long siteId,
-                                        Map<String, HeatingPlanSimulationService.SimulationResult> resultsByRoomName) {
-        if (accountId == null || siteId == null || resultsByRoomName == null || resultsByRoomName.isEmpty()) {
-            return false;
-        }
-        var settings = settingsRepository.findByAccountIdAndSiteId(accountId, siteId).orElse(null);
-        if (settings == null) {
-            return false;
-        }
-        Map<String, HeatingPlannerRoomEntity> rooms = new LinkedHashMap<>();
-        roomRepository.findBySettingsIdOrderBySortOrderAscIdAsc(settings.getId())
-                .forEach(room -> rooms.put(room.getName(), room));
-        if (!rooms.keySet().containsAll(resultsByRoomName.keySet())) {
-            return false;
-        }
+    @Transactional(readOnly = true)
+    public HeatingPlanSimulationService.WoodStoveRecommendation recordedBurn(Long accountId, Long siteId, Instant now) {
+        return settingsRepository.findByAccountIdAndSiteId(accountId, siteId)
+                .stream()
+                .flatMap(settings -> woodRecommendationRepository.findBySettingsIdAndStatusIn(
+                        settings.getId(), List.of(HeatingPlannerWoodRecommendationStatus.LIT)).stream())
+                .filter(row -> row.getReleaseEndsAt().isAfter(now))
+                .max(java.util.Comparator.comparing(HeatingPlannerWoodRecommendationEntity::getReleaseStartsAt))
+                .map(row -> new HeatingPlanSimulationService.WoodStoveRecommendation(
+                        row.getLoadName(), row.getWoodAmount(), row.getNotifyAt(), row.getReleaseStartsAt(),
+                        row.getReleaseEndsAt(), row.getInitialRoomHeatingRate(), row.getReason()))
+                .orElse(null);
+    }
 
-        Instant supersededAt = Instant.now();
+    void invalidateAdvisories(HeatingPlannerSettingsEntity settings) {
+        var outstanding = woodRecommendationRepository.findBySettingsIdAndStatusIn(settings.getId(), List.of(
+                HeatingPlannerWoodRecommendationStatus.PENDING, HeatingPlannerWoodRecommendationStatus.SENT));
+        outstanding.forEach(row -> row.setStatus(HeatingPlannerWoodRecommendationStatus.SUPERSEDED));
+        woodRecommendationRepository.saveAll(outstanding);
+    }
+
+    void invalidateSimulations(HeatingPlannerSettingsEntity settings, Instant now) {
         for (HeatingPlannerPlanEntity previous : planRepository
                 .findBySettingsIdAndStatusOrderByCreatedAtDesc(settings.getId(), HeatingPlannerPlanStatus.SIMULATED)) {
             previous.setStatus(HeatingPlannerPlanStatus.SUPERSEDED);
-            previous.setSupersededAt(supersededAt);
+            previous.setSupersededAt(now);
             planRepository.save(previous);
             var oldPoints = pointRepository.findByPlanVersion(previous.getPlanVersion());
             oldPoints.forEach(point -> point.setStatus(HeatingPlannerPlanPointStatus.SUPERSEDED));
@@ -97,6 +102,30 @@ public class HeatingPlannerPlanService {
                     recommendation.setStatus(HeatingPlannerWoodRecommendationStatus.SUPERSEDED));
             woodRecommendationRepository.saveAll(oldRecommendations);
         }
+    }
+
+    @Transactional
+    public boolean persistSimulatedPlan(Long accountId, Long siteId,
+                                        Map<String, HeatingPlanSimulationService.SimulationResult> resultsByRoomName) {
+        if (accountId == null || siteId == null || resultsByRoomName == null || resultsByRoomName.isEmpty()) {
+            return false;
+        }
+        var settings = settingsRepository.lockByAccountIdAndSiteId(accountId, siteId).orElse(null);
+        if (settings == null) {
+            return false;
+        }
+        boolean away = settings.getSite().getOperationState() == SiteOperationState.AWAY;
+        if (resultsByRoomName.values().stream().anyMatch(result -> (result.siteOperationState() == SiteOperationState.AWAY) != away)) {
+            return false;
+        }
+        Map<String, HeatingPlannerRoomEntity> rooms = new LinkedHashMap<>();
+        roomRepository.findBySettingsIdOrderBySortOrderAscIdAsc(settings.getId())
+                .forEach(room -> rooms.put(room.getName(), room));
+        if (!rooms.keySet().containsAll(resultsByRoomName.keySet())) {
+            return false;
+        }
+
+        invalidateSimulations(settings, Instant.now());
 
         Instant horizonStart = resultsByRoomName.values().stream()
                 .flatMap(result -> result.points().stream())
@@ -124,7 +153,7 @@ public class HeatingPlannerPlanService {
                     .priceCentsPerKwh(point.priceCentsPerKwh()).outdoorTemperature(point.outdoorTemperature())
                     .predictedFloorTemperature(point.floorTemperature())
                     .predictedRoomTemperature(point.roomTemperature()).plannedFloorSetpoint(point.floorSetpoint()).comfortTarget(point.comfortTarget())
-                    .plannedHeatPumpSetpoint(heatPumpSetpoint(room, heatPump, point))
+                    .plannedHeatPumpSetpoint(away ? null : heatPumpSetpoint(room, heatPump, point))
                     .predictedWoodHeatRate(point.woodRoomHeatingRate()).heating(point.heating())
                     .operatingMode(point.mode()).reason(point.reason())
                     .status(HeatingPlannerPlanPointStatus.SIMULATED).build()));

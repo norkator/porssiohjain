@@ -26,7 +26,7 @@ export type ApiSite = {
 };
 
 export type SiteType = "HOME" | "APARTMENT" | "OFFICE" | "WAREHOUSE" | "FACTORY" | "COMMERCIAL" | "SOLAR_PLANT" | "OTHER";
-export type SiteOperationState = "NORMAL" | "POWER_SAVE";
+export type SiteOperationState = "NORMAL" | "POWER_SAVE" | "AWAY";
 
 export type SitePayload = {
   name: string;
@@ -327,7 +327,7 @@ export const COMPARISONS: ComparisonType[] = ["GREATER_THAN", "LESS_THAN"];
 export const CONTROL_ACTIONS: ControlAction[] = ["TURN_ON", "TURN_OFF"];
 export const PRODUCTION_API_TYPES: ProductionApiType[] = ["SHELLY", "SOFAR_SOLARMANPV"];
 export const SITE_TYPES: SiteType[] = ["HOME", "APARTMENT", "OFFICE", "WAREHOUSE", "FACTORY", "COMMERCIAL", "SOLAR_PLANT", "OTHER"];
-export const SITE_OPERATION_STATES: SiteOperationState[] = ["NORMAL", "POWER_SAVE"];
+export const SITE_OPERATION_STATES: SiteOperationState[] = ["NORMAL", "POWER_SAVE", "AWAY"];
 
 export const fetchSites = () => apiGetJson<ApiSite[]>("/api/sites");
 export const fetchSupportedWeatherPlaces = () => apiGetJson<string[]>("/api/sites/weather-places");

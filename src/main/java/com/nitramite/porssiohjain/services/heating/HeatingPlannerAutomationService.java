@@ -6,6 +6,7 @@ package com.nitramite.porssiohjain.services.heating;
 
 import com.nitramite.porssiohjain.entity.*;
 import com.nitramite.porssiohjain.entity.repository.*;
+import com.nitramite.porssiohjain.entity.enums.SiteOperationState;
 import com.nitramite.porssiohjain.services.ControlPriceService;
 import com.nitramite.porssiohjain.services.nordpool.NordpoolMarket;
 import lombok.RequiredArgsConstructor;
@@ -46,27 +47,40 @@ public class HeatingPlannerAutomationService {
     private final ControlPriceService controlPriceService;
     private final PlatformTransactionManager transactionManager;
 
+    public Long invalidateForStateChange(Long accountId, Long siteId, Instant now) {
+        var settings = settingsRepository.lockByAccountIdAndSiteId(accountId, siteId).orElse(null);
+        if (settings == null) return null;
+        activeControlService.suspendActivePlans(settings, now);
+        planService.invalidateSimulations(settings, now);
+        planService.invalidateAdvisories(settings);
+        return settings.isEnabled() ? settings.getId() : null;
+    }
+
     public void runEnabledPlanners(Instant now) {
+        for (Long settingsId : settingsRepository.findEnabledIds()) {
+            replan(settingsId, now);
+        }
+    }
+
+    public void replan(Long settingsId, Instant now) {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        for (Long settingsId : settingsRepository.findEnabledIds()) {
+        try {
+            transaction.executeWithoutResult(status -> settingsRepository.findById(settingsId)
+                    .filter(HeatingPlannerSettingsEntity::isEnabled)
+                    .ifPresent(settings -> generateAndMaybeActivate(settings, now)));
+        } catch (RuntimeException exception) {
+            log.error("Heating Planner automation failed for settingsId={}", settingsId, exception);
+            // The failed site's transaction has ended; its error must survive that rollback.
             try {
                 transaction.executeWithoutResult(status -> settingsRepository.findById(settingsId)
-                        .filter(HeatingPlannerSettingsEntity::isEnabled)
-                        .ifPresent(settings -> generateAndMaybeActivate(settings, now)));
-            } catch (RuntimeException exception) {
-                log.error("Heating Planner automation failed for settingsId={}", settingsId, exception);
-                // The failed site's transaction has ended; its error must survive that rollback.
-                try {
-                    transaction.executeWithoutResult(status -> settingsRepository.findById(settingsId)
-                            .ifPresent(settings -> {
-                                settings.setLastAutomationError(truncate(exception.getMessage(), 1024));
-                                settingsRepository.save(settings);
-                            }));
-                } catch (RuntimeException recordingFailure) {
-                    log.error("Could not save Heating Planner automation failure for settingsId={}",
-                            settingsId, recordingFailure);
-                }
+                        .ifPresent(settings -> {
+                            settings.setLastAutomationError(truncate(exception.getMessage(), 1024));
+                            settingsRepository.save(settings);
+                        }));
+            } catch (RuntimeException recordingFailure) {
+                log.error("Could not save Heating Planner automation failure for settingsId={}",
+                        settingsId, recordingFailure);
             }
         }
     }
@@ -92,6 +106,8 @@ public class HeatingPlannerAutomationService {
         List<HeatingPlanSimulationService.MarketPoint> market = market(settings, futurePrices, weather, zone);
 
         Map<String, HeatingPlanSimulationService.SimulationResult> results = new LinkedHashMap<>();
+        boolean away = settings.getSite().getOperationState() == SiteOperationState.AWAY;
+        var burn = away ? planService.recordedBurn(settings.getAccount().getId(), settings.getSite().getId(), now) : null;
         for (HeatingPlannerRoomEntity room : roomRepository
                 .findBySettingsIdOrderBySortOrderAscIdAsc(settings.getId()).stream()
                 .filter(HeatingPlannerRoomEntity::isEnabled).toList()) {
@@ -102,9 +118,11 @@ public class HeatingPlannerAutomationService {
             HeatingPlanSimulationService.ThermalModel configured = configuredModel(room);
             HeatingPlanSimulationService.ThermalModel model = thermalModelService.learnAndResolve(
                     settings.getAccount().getId(), settings.getSite().getId(), room.getName(), configured, now).model();
-            results.put(room.getName(), simulationService.simulate(request(settings, room, market, model,
+            var request = request(settings, room, market, model,
                     initialFloor, initialRoom, floorMeasurement.fresh() || hasEnabledHeatPump(room),
-                    roomMeasurement.fresh(), horizonStart)));
+                    roomMeasurement.fresh(), horizonStart);
+            results.put(room.getName(), away ? simulationService.simulate(request, now, burn)
+                    : simulationService.simulate(request));
         }
         if (results.isEmpty()) throw new IllegalStateException("No enabled rooms are configured");
         if (!planService.persistSimulatedPlan(settings.getAccount().getId(), settings.getSite().getId(), results))

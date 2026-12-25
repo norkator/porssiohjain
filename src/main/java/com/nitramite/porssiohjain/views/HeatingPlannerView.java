@@ -29,6 +29,7 @@ import com.nitramite.porssiohjain.entity.repository.SiteRepository;
 import com.nitramite.porssiohjain.entity.repository.SiteWeatherRepository;
 import com.nitramite.porssiohjain.services.DeviceMeasurementService;
 import com.nitramite.porssiohjain.services.AuthService;
+import com.nitramite.porssiohjain.services.SiteService;
 import com.nitramite.porssiohjain.services.ControlPriceService;
 import com.nitramite.porssiohjain.services.I18nService;
 import com.nitramite.porssiohjain.services.PushNotificationService;
@@ -110,6 +111,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
     private final SiteWeatherRepository siteWeatherRepository;
     private final NordpoolRepository nordpoolRepository;
     private final SiteRepository siteRepository;
+    private final SiteService siteService;
     private final DeviceRepository deviceRepository;
     private final ElectricityContractRepository contractRepository;
     private final HeatingPlanSimulationService simulationService;
@@ -135,7 +137,8 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                               HeatingPlannerPlanService planService,
                               ControlPriceService controlPriceService,
                               PushNotificationService pushNotificationService,
-                              DeviceMeasurementService measurementRepository) {
+                              DeviceMeasurementService measurementRepository, SiteService siteService) {
+        this.siteService = siteService;
         this.authService = authService;
         this.i18n = i18n;
         this.siteWeatherRepository = siteWeatherRepository;
@@ -236,7 +239,9 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
             }
         });
         siteSelect.setHelperText(i18n.tEnglish("heatingPlanner.site.defaultHelp"));
-        HorizontalLayout siteContext = new HorizontalLayout(siteSelect, makeDefault, defaultStatus);
+        Checkbox away = new Checkbox("Away from home");
+        away.setValue(siteOperationStateFor(site) == SiteOperationState.AWAY);
+        HorizontalLayout siteContext = new HorizontalLayout(siteSelect, away, makeDefault, defaultStatus);
         siteContext.setAlignItems(Alignment.CENTER);
         siteContext.setWrap(true);
         Checkbox heatPumpControlEnabled = new Checkbox("Control heat pumps", false);
@@ -426,7 +431,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                 activeControlStatus, activeControlActions);
         activeControlPanel.setPadding(false);
         activeControlPanel.setSpacing(false);
-        Runnable calculate = () -> {
+        java.util.function.Consumer<Boolean> refreshPlan = persist -> {
             planHost.removeAll();
             SiteEntity selectedSite = siteRepository.findByIdAndAccountId(site.getId(), account.getId()).orElse(null);
             if (selectedSite == null) {
@@ -434,6 +439,8 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                 return;
             }
             refreshSiteOperationStateStatus(siteOperationStateStatus, selectedSite);
+            boolean awayMode = siteOperationStateFor(selectedSite) == SiteOperationState.AWAY;
+            away.setValue(awayMode);
             List<SiteWeatherEntity> forecast = forecastForHorizon(selectedSite);
             MarketSeries marketSeries = marketSeries(account, selectedSite, decimalOrDefault(taxPercent.getValue(), "25.50"),
                     transferContract.getValue(), forecast, controlPriceService);
@@ -451,6 +458,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                 return;
             }
             Instant calculationTime = Instant.now();
+            var recordedBurn = awayMode ? planService.recordedBurn(account.getId(), selectedSite.getId(), calculationTime) : null;
             List<RoomPlan> roomPlans = roomRows.stream()
                     .map(room -> {
                         MeasurementInputs measurements = measurementInputs(room, measurementService, calculationTime);
@@ -475,7 +483,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                                     room.targetRoomTemperature(), room.minimumRoomTemperature(), room.normalFloorTemperature(),
                                     room.maximumPreheatFloorTemperature(), room.absoluteMaximumFloorTemperature(),
                                     room.dischargeFloorSetpoint(), modelEvidence,
-                                    simulationService.simulate(simulationRequest(
+                                    simulatePlan(recordedBurn, simulationRequest(
                                             loaded.getValue(), availableFrom.getValue(), availableTo.getValue(),
                                             woodAmount.getValue(), releaseDelay.getValue(), releaseDuration.getValue(),
                                             plannerWeatherThreshold.getValue(), woodWeatherThreshold.getValue(),
@@ -513,7 +521,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                         new BigDecimal("21.00"), new BigDecimal("20.00"), new BigDecimal("23.00"), new BigDecimal("27.00"),
                         new BigDecimal("29.00"), new BigDecimal("19.00"),
                         thermalModelEvidence("Configured fallback thermal model", defaultThermalModel()),
-                        simulationService.simulate(simulationRequest(
+                        simulatePlan(recordedBurn, simulationRequest(
                                 loaded.getValue(), availableFrom.getValue(), availableTo.getValue(),
                                 woodAmount.getValue(), releaseDelay.getValue(), releaseDuration.getValue(),
                                 plannerWeatherThreshold.getValue(), woodWeatherThreshold.getValue(),
@@ -526,7 +534,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                                 siteOperationStateFor(selectedSite)), calculationTime),
                         null, null));
             }
-            if (account != null && selectedSite != null) {
+            if (persist) {
                 Map<String, HeatingPlanSimulationService.SimulationResult> resultsByRoom = new LinkedHashMap<>();
                 roomPlans.stream()
                         .filter(roomPlan -> roomPlan.result() != null)
@@ -560,6 +568,18 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
             refreshActiveControlState(activeControlService, account.getId(), selectedSite,
                     activeControlStatus, enableActiveControl, disableActiveControl);
         };
+        Runnable calculate = () -> refreshPlan.accept(true);
+        away.addValueChangeListener(event -> {
+            if (!event.isFromClient()) return;
+            try {
+                siteService.setOperationState(account.getId(), site.getId(),
+                        event.getValue() ? SiteOperationState.AWAY : SiteOperationState.NORMAL);
+                refreshPlan.accept(false);
+            } catch (RuntimeException exception) {
+                away.setValue(event.getOldValue());
+                Notification.show("Could not confirm the site operation state.").addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
+        });
         Button recalculate = new Button("Recalculate plan", VaadinIcon.REFRESH.create(), event -> calculate.run());
         recalculate.setWidthFull();
         recalculate.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
@@ -1557,10 +1577,11 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
             return new CurrentCommandPreview(plan.room(), deviceLabel(plan.controller()), "No command", point.reason());
         }
         if (plan.sourceType() == HeatingPlannerHeatSourceType.HEAT_PUMP) {
-            var decision = HeatingPlannerPlanService.plannedHeatPumpDecision(
-                    targetForPoint(plan, point), plan.minimumRoomTemperature(),
-                    plan.heatPumpTemperatureAdjustment(), plan.heatPumpPriceOptimizationEnabled(), point);
+            var decision = heatPumpDecision(plan, point);
             BigDecimal setpoint = decision.setpoint();
+            if (awayPlan(plan)) {
+                return new CurrentCommandPreview(plan.room(), deviceLabel(plan.controller()), "Observed only", decision.reason());
+            }
             if (!heatPumpControlEnabled) {
                 return new CurrentCommandPreview(plan.room(), deviceLabel(plan.controller()), "Observed only",
                         "The site's Control heat pumps switch is off. Planned request would be " + setpoint + " °C.");
@@ -1668,9 +1689,11 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                         new EvidenceValue("Weather", weatherText)
                 )),
                 evidenceSection("Prices and gates", evidenceGrid(
-                        new EvidenceValue("Site operation state", siteOperationStateFor(site) == SiteOperationState.POWER_SAVE
-                                ? "POWER SAVE — all periods are treated as expensive for decisions; displayed prices remain actual"
-                                : "NORMAL — decisions use actual combined prices"),
+                        new EvidenceValue("Site operation state", switch (siteOperationStateFor(site)) {
+                            case AWAY -> "AWAY — comfort minimums apply across all periods";
+                            case POWER_SAVE -> "POWER SAVE — all periods are treated as expensive for decisions; displayed prices remain actual";
+                            case NORMAL -> "NORMAL — decisions use actual combined prices";
+                        }),
                         new EvidenceValue("Market prices", marketSeries.description()),
                         new EvidenceValue("Cheap limit", "≤ " + priceDisplay(inputs.cheapPriceThreshold())
                                 + " c/kWh combined, percentile " + percentileDisplay(inputs.cheapPricePercentile())
@@ -1784,10 +1807,10 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                                 + comfortMaximumDescription(plan),
                         plan.sourceType() == HeatingPlannerHeatSourceType.HEAT_PUMP
                                 ? "not applicable to heat-pump control"
-                                : "normal " + plan.normalFloorTemperature() + " °C, preheat max "
+                                : "normal " + normalFloorTarget(plan) + " °C, preheat max "
                                 + plan.maximumPreheatFloorTemperature() + " °C, absolute max "
                                 + plan.absoluteMaximumFloorTemperature() + " °C, discharge "
-                                + plan.dischargeFloorSetpoint() + " °C"))
+                                + dischargeFloorTarget(plan) + " °C"))
                 .toList());
         return grid;
     }
@@ -1797,10 +1820,11 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
         content.setPadding(false);
         content.setSpacing(false);
         content.setWidthFull();
-        Span master = new Span("Site mode: " + (heatPumpControlEnabled
+        boolean controlling = heatPumpControlEnabled && roomPlans.stream().noneMatch(this::awayPlan);
+        Span master = new Span("Site mode: " + (controlling
                 ? "CONTROLLED — eligible heat pumps may receive planned setpoints"
                 : "OBSERVED ONLY — no Heating Planner heat-pump commands are sent"));
-        master.getElement().getThemeList().add(heatPumpControlEnabled ? "badge success" : "badge contrast");
+        master.getElement().getThemeList().add(controlling ? "badge success" : "badge contrast");
         Grid<HeatPumpEvidenceRow> grid = new Grid<>(HeatPumpEvidenceRow.class, false);
         grid.setWidthFull();
         grid.addColumn(HeatPumpEvidenceRow::room).setHeader("Room").setFlexGrow(1);
@@ -1817,9 +1841,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                 .filter(plan -> plan.sourceType() == HeatingPlannerHeatSourceType.HEAT_PUMP)
                 .map(plan -> {
                     HeatingPlanSimulationService.SimulationPoint point = currentPoint(plan.result(), now);
-                    var decision = HeatingPlannerPlanService.plannedHeatPumpDecision(
-                            targetForPoint(plan, point), plan.minimumRoomTemperature(),
-                            plan.heatPumpTemperatureAdjustment(), plan.heatPumpPriceOptimizationEnabled(), point);
+                    var decision = heatPumpDecision(plan, point);
                     BigDecimal request = decision.setpoint();
                     String strategy = comfortDescription(plan) + ", minimum "
                             + plan.minimumRoomTemperature() + " °C, adjustment ±"
@@ -1890,10 +1912,10 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
         if (plan.sourceType() == HeatingPlannerHeatSourceType.HEAT_PUMP) {
             limits += "; heat-pump adjustment ±" + plan.heatPumpTemperatureAdjustment() + " °C";
         } else {
-            limits += "; normal floor " + plan.normalFloorTemperature() + " °C, preheat max "
+            limits += "; normal floor " + normalFloorTarget(plan) + " °C, preheat max "
                     + plan.maximumPreheatFloorTemperature() + " °C, absolute max "
                     + plan.absoluteMaximumFloorTemperature() + " °C, discharge "
-                    + plan.dischargeFloorSetpoint() + " °C";
+                    + dischargeFloorTarget(plan) + " °C";
         }
         if (plan.result() == null) {
             return new RoomCalculationRow(plan.room(), startingState, limits, "No plan point", plan.planError());
@@ -1903,9 +1925,7 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
             return new RoomCalculationRow(plan.room(), startingState, limits, "No plan point", "No plan point is available.");
         }
         if (plan.sourceType() == HeatingPlannerHeatSourceType.HEAT_PUMP) {
-            var decision = HeatingPlannerPlanService.plannedHeatPumpDecision(targetForPoint(plan, point),
-                    plan.minimumRoomTemperature(), plan.heatPumpTemperatureAdjustment(),
-                    plan.heatPumpPriceOptimizationEnabled(), point);
+            var decision = heatPumpDecision(plan, point);
             return new RoomCalculationRow(plan.room(), startingState, limits,
                     decision.setpoint() == null ? "No planned request" : "Requested heat-pump setpoint "
                     + decision.setpoint() + " °C", decision.reason());
@@ -2000,6 +2020,13 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
         status.getElement().getThemeList().addAll(List.of("badge", "warning"));
     }
 
+    private HeatingPlanSimulationService.SimulationResult simulatePlan(
+            HeatingPlanSimulationService.WoodStoveRecommendation recordedBurn,
+            HeatingPlanSimulationService.SimulationRequest request, Instant calculationTime) {
+        return recordedBurn == null ? simulationService.simulate(request, calculationTime)
+                : simulationService.simulate(request, calculationTime, recordedBurn);
+    }
+
     private SiteOperationState siteOperationStateFor(SiteEntity site) {
         return site == null || site.getOperationState() == null
                 ? SiteOperationState.NORMAL : site.getOperationState();
@@ -2010,6 +2037,10 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
         status.getStyle().set("display", "inline-block").set("white-space", "normal");
         if (site == null) {
             status.setText("Select a site to check its operation state.");
+            status.getElement().getThemeList().addAll(List.of("badge", "warning"));
+        } else if (siteOperationStateFor(site) == SiteOperationState.AWAY) {
+            status.setText("AWAY — each room targets its comfort minimum. Preheating and new stove advice are paused. "
+                    + "The weather gate and sensor checks can put thermostats on fallback.");
             status.getElement().getThemeList().addAll(List.of("badge", "warning"));
         } else if (siteOperationStateFor(site) == SiteOperationState.POWER_SAVE) {
             status.setText("POWER SAVE — electricity is treated as expensive for planning. Comfort and safety limits still apply.");
@@ -2133,14 +2164,24 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
                 .collect(java.util.stream.Collectors.joining("; "));
     }
 
+    private BigDecimal normalFloorTarget(RoomPlan plan) {
+        return awayPlan(plan) ? plan.minimumRoomTemperature().add(RoomOverview.NORMAL_FLOOR_OFFSET)
+                .min(plan.maximumPreheatFloorTemperature()) : plan.normalFloorTemperature();
+    }
+
+    private BigDecimal dischargeFloorTarget(RoomPlan plan) {
+        return awayPlan(plan) ? plan.minimumRoomTemperature().subtract(RoomOverview.DISCHARGE_OFFSET)
+                .min(plan.maximumPreheatFloorTemperature()) : plan.dischargeFloorSetpoint();
+    }
+
     private String roomLimitEvidence(RoomPlan plan) {
         return plan.room() + " " + comfortDescription(plan) + ", comfort guard "
                 + plan.minimumRoomTemperature() + "…"
                 + comfortMaximumDescription(plan) + ", floor normal "
-                + plan.normalFloorTemperature() + " °C, preheat max "
+                + normalFloorTarget(plan) + " °C, preheat max "
                 + plan.maximumPreheatFloorTemperature() + " °C, absolute max "
                 + plan.absoluteMaximumFloorTemperature() + " °C, discharge "
-                + plan.dischargeFloorSetpoint() + " °C";
+                + dischargeFloorTarget(plan) + " °C";
     }
 
     private String thermalModelEvidence(String source, HeatingPlanSimulationService.ThermalModel model) {
@@ -2269,12 +2310,28 @@ public class HeatingPlannerView extends VerticalLayout implements BeforeEnterObs
         return point == null || point.comfortTarget() == null ? plan.targetRoomTemperature() : point.comfortTarget();
     }
 
+    private HeatingPlannerPlanService.HeatPumpSetpointDecision heatPumpDecision(
+            RoomPlan plan, HeatingPlanSimulationService.SimulationPoint point) {
+        if (awayPlan(plan)) {
+            return new HeatingPlannerPlanService.HeatPumpSetpointDecision(null, "Away mode observes heat pumps only.");
+        }
+        return HeatingPlannerPlanService.plannedHeatPumpDecision(targetForPoint(plan, point),
+                plan.minimumRoomTemperature(), plan.heatPumpTemperatureAdjustment(),
+                plan.heatPumpPriceOptimizationEnabled(), point);
+    }
+
+    private boolean awayPlan(RoomPlan plan) {
+        return plan.result() != null && plan.result().siteOperationState() == SiteOperationState.AWAY;
+    }
+
     private String comfortMaximumDescription(RoomPlan plan) {
+        if (awayPlan(plan)) return plan.minimumRoomTemperature().add(new BigDecimal("2.50")) + " °C";
         return plan.comfortSchedule() == null ? plan.targetRoomTemperature().add(new BigDecimal("2.50")) + " °C"
                 : "scheduled target + 2.5 °C";
     }
 
     private String comfortDescription(RoomPlan plan) {
+        if (awayPlan(plan)) return "Away target " + plan.minimumRoomTemperature() + " °C";
         if (plan.comfortSchedule() == null) return "comfort target " + plan.targetRoomTemperature() + " °C";
         var schedule = plan.comfortSchedule();
         return schedule.name() + " · default " + schedule.schedule().defaultTarget() + " °C"

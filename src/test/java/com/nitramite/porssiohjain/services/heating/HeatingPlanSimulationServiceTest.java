@@ -13,6 +13,7 @@ package com.nitramite.porssiohjain.services.heating;
 
 import com.nitramite.porssiohjain.entity.enums.SiteOperationState;
 import org.junit.jupiter.api.Test;
+import com.nitramite.porssiohjain.services.models.HeatingComfortSchedule;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -168,6 +169,46 @@ class HeatingPlanSimulationServiceTest {
         assertThat(result.points().getFirst().floorSetpoint()).isEqualByComparingTo("27.0");
         assertThat(result.points().get(2).floorSetpoint()).isEqualByComparingTo("19.0");
         assertThat(result.energyKwh()).isPositive();
+    }
+
+    @Test
+    void awayUsesRoomMinimumAcrossScheduledTargetsAndSuppressesWoodAdvice() {
+        Instant start = Instant.parse("2026-01-15T00:00:00Z");
+        var base = request(List.of(point(start, "3.0"), point(start.plusSeconds(900), "25.0")));
+        var stove = new HeatingPlanSimulationService.WoodStoveSettings(
+                true, true, "Normal basket", new BigDecimal("8.0"), Duration.ofMinutes(45),
+                Duration.ofHours(6), new BigDecimal("0.40"), BigDecimal.ZERO,
+                List.of(new HeatingPlanSimulationService.StoveAvailability(start.minusSeconds(3600), start.plusSeconds(3600))));
+        var away = new HeatingPlanSimulationService.SimulationRequest(
+                base.initialFloorTemperature(), base.initialRoomTemperature(), base.settings(), base.model(),
+                base.market(), stove, true, true, SiteOperationState.AWAY)
+                .withComfortSchedule(new HeatingComfortSchedule(new BigDecimal("23.0"), List.of()), java.time.ZoneOffset.UTC);
+        var result = service.simulate(away);
+        assertThat(result.woodStoveRecommendation()).isNull();
+        assertThat(result.points()).allSatisfy(point -> {
+            assertThat(point.mode()).isEqualTo(HeatingPlanSimulationService.OperatingMode.DISCHARGE);
+            assertThat(point.comfortTarget()).isEqualByComparingTo("20");
+            assertThat(point.floorSetpoint()).isEqualByComparingTo("18");
+        });
+        var burn = new HeatingPlanSimulationService.WoodStoveRecommendation("Recorded", BigDecimal.ONE,
+                start.minusSeconds(3600), start, start.plusSeconds(3600), BigDecimal.ONE, "Lit");
+        var withBurn = service.simulate(away, start, burn);
+        assertThat(withBurn.woodStoveRecommendation()).isNull();
+        assertThat(withBurn.points().getFirst().woodRoomHeatingRate()).isPositive();
+    }
+
+    @Test
+    void awayRecoversBelowMinimumAndKeepsFallbackForStaleReadings() {
+        var base = request(List.of(point(Instant.parse("2026-01-15T00:00:00Z"), "3.0")));
+        for (boolean fresh : List.of(true, false)) {
+            var away = new HeatingPlanSimulationService.SimulationRequest(
+                    base.initialFloorTemperature(), new BigDecimal("19.5"), base.settings(), base.model(),
+                    base.market(), null, true, fresh, SiteOperationState.AWAY);
+            var point = service.simulate(away).points().getFirst();
+            assertThat(point.mode()).isEqualTo(fresh ? HeatingPlanSimulationService.OperatingMode.COMFORT_RECOVERY
+                    : HeatingPlanSimulationService.OperatingMode.INACTIVE);
+            assertThat(point.floorSetpoint()).isEqualByComparingTo("22");
+        }
     }
 
     @Test
